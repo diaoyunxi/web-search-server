@@ -33,6 +33,11 @@ DEFAULT_PORT = 18923
 DEFAULT_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 DEFAULT_CORS_ORIGIN = os.environ.get("SEARCH_SERVER_CORS_ORIGIN", "*")
 
+# 请求体上限与读取超时：rfile.read() 本身没有超时，而 HTTPServer 是单线程的，
+# 一个只声明大 Content-Length 却不发正文的请求就能把整个服务挂住 (CWE-400)
+MAX_BODY_SIZE = 1 * 1024 * 1024
+BODY_READ_TIMEOUT = 10
+
 
 # === Rate Limiting ===
 
@@ -53,11 +58,21 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
 
     log_lock = threading.Lock()
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        """初始化处理器，将 request_log 作为实例变量避免跨实例污染"""
-        self.request_log: list[dict[str, Any]] = []
-        self._max_log_size: int = 1000  # 防止长期运行内存无限增长
-        super().__init__(*args, **kwargs)
+    _max_log_size: int = 1000  # 防止长期运行内存无限增长
+
+    @property
+    def request_log(self) -> list[dict[str, Any]]:
+        """请求日志挂在 HTTPServer 实例上，而不是 Handler 实例上。
+
+        BaseHTTPRequestHandler 每处理一个请求都会被重新实例化，若把日志
+        作为实例变量，POST 写入的记录随该请求结束即被丢弃，GET /log 与
+        /stats 永远只能看到 0 条记录。
+        """
+        log = getattr(self.server, "request_log", None)
+        if log is None:
+            log = []
+            self.server.request_log = log
+        return log
 
     def log_message(self, format: str, *args: Any) -> None:
         """覆盖默认日志输出"""
@@ -139,9 +154,22 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
             self._send_json_response(401, {"error": "Unauthorized"})
             return
 
-        # 读取请求体
-        content_length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(content_length)
+        # 读取请求体：先校验长度，再带超时读取，避免单请求挂死整个服务
+        raw_length = self.headers.get("Content-Length", "0")
+        try:
+            content_length = int(raw_length)
+        except (TypeError, ValueError):
+            self._send_json_response(400, {"error": "Invalid Content-Length"})
+            return
+        if content_length < 0 or content_length > MAX_BODY_SIZE:
+            self._send_json_response(413, {"error": "Request body too large or invalid"})
+            return
+        try:
+            self.connection.settimeout(BODY_READ_TIMEOUT)
+            body = self.rfile.read(content_length)
+        except (TimeoutError, OSError):
+            self._send_json_response(408, {"error": "Request body read timed out"})
+            return
 
         try:
             request_data = json.loads(body)
@@ -165,7 +193,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
             })
             # 防止长期运行内存无限增长
             if len(self.request_log) > self._max_log_size:
-                self.request_log = self.request_log[-self._max_log_size:]
+                del self.request_log[:-self._max_log_size]
 
         # 处理请求
         try:
@@ -424,6 +452,7 @@ def main() -> None:
     server = HTTPServer((host, port), SearchRequestHandler)
     server.api_key = api_key
     server.cors_origin = cors_origin
+    server.request_log = []
 
     print(f"[SearchServer] Starting on http://{host}:{port}", flush=True)
     print(f"[SearchServer] API key {'set' if api_key else 'not set'}", flush=True)
