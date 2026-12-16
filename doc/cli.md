@@ -5,7 +5,7 @@
 | 参数 | 默认值 | 说明 |
 |---|---|---|
 | `--host` | `127.0.0.1`（环境变量 `SEARCH_SERVER_HOST`） | 绑定地址，仅本机访问 |
-| `--port` | `8000`（环境变量 `SEARCH_SERVER_PORT`） | 监听端口 |
+| `--port` | `18923`（环境变量 `SEARCH_SERVER_PORT`） | 监听端口 |
 | `--api-key` | `DEEPSEEK_API_KEY` | API 密钥，空则不校验 |
 | `--cors-origin` | `*`（环境变量 `SEARCH_SERVER_CORS_ORIGIN`） | `Access-Control-Allow-Origin` |
 

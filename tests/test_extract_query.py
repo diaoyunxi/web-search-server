@@ -1,9 +1,12 @@
 """Tests for SearchRequestHandler._extract_query"""
+
 import os
 import sys
 import unittest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from web_search_server import SearchRequestHandler
+
 
 class TestExtractQuery(unittest.TestCase):
     def setUp(self):
@@ -20,13 +23,16 @@ class TestExtractQuery(unittest.TestCase):
         self.assertEqual(result, "hello world")
 
     def test_extract_from_list_content(self):
-        messages = [{"role": "user", "content": [{"type": "text", "text": "Perform a web search for the query: AI trends"}]}]
+        messages = [
+            {"role": "user", "content": [{"type": "text", "text": "Perform a web search for the query: AI trends"}]}
+        ]
         result = self.handler._extract_query(messages)
         self.assertEqual(result, "AI trends")
 
     def test_empty_messages(self):
         result = self.handler._extract_query([])
         self.assertEqual(result, "")
+
 
 if __name__ == "__main__":
     unittest.main()
