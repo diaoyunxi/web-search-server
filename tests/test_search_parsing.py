@@ -41,8 +41,7 @@ class TestSearchResultParsing(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=_FakeResponse(_NO_CONTAINER_HTML)):
             results = self.handler._perform_real_search("q", 5)
         self.assertEqual(len(results), 3)
-        self.assertEqual([r["url"] for r in results],
-                         ["https://a.com", "https://b.com", "https://c.com"])
+        self.assertEqual([r["url"] for r in results], ["https://a.com", "https://b.com", "https://c.com"])
         self.assertEqual([r["snippet"] for r in results], ["snipA", "snipB", "snipC"])
 
     def test_max_results_still_applies(self):
