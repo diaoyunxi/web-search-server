@@ -11,25 +11,36 @@ Anthropic Messages API 兼容的搜索服务器
 环境变量:
     DEEPSEEK_API_KEY  - API 密钥（可选）
     SEARCH_SERVER_HOST - 绑定地址，默认 127.0.0.1（仅本机访问）
-    SEARCH_SERVER_PORT - 端口号，默认 8000
+    SEARCH_SERVER_PORT - 端口号，默认 18923
 """
-from collections import defaultdict
-from datetime import timezone
-import time as _time
 
 import argparse
+import hmac
 import json
 import os
 import re
 import sys
-import time
 import threading
-import hmac
-from http.server import HTTPServer, BaseHTTPRequestHandler
+import time
+import time as _time
+from collections import defaultdict
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
+
 # 默认配置
-DEFAULT_PORT = 18923
+# doc/cli.md 与 doc/03-启动.md 都声明 SEARCH_SERVER_PORT 可覆盖端口；
+# 此前 DEFAULT_PORT 只写死 18923，环境变量被完全忽略。
+def _env_int(name: str, default: int, *, minimum: int = 1, maximum: int = 65535) -> int:
+    try:
+        value = int(os.environ.get(name, default))
+    except (TypeError, ValueError, OverflowError):
+        return default
+    # 数字但超出端口范围时 HTTPServer 绑定会抛异常导致服务起不来，回退到默认值
+    return value if minimum <= value <= maximum else default
+
+
+DEFAULT_PORT = _env_int("SEARCH_SERVER_PORT", 18923)
 DEFAULT_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 DEFAULT_CORS_ORIGIN = os.environ.get("SEARCH_SERVER_CORS_ORIGIN", "*")
 
@@ -43,6 +54,7 @@ BODY_READ_TIMEOUT = 10
 
 MAX_REQUESTS_PER_MINUTE = 30  # 每 IP 每分钟最大请求数
 _request_counts: dict[str, list[float]] = defaultdict(list)
+
 
 def _check_rate_limit(client_ip: str) -> bool:
     now = _time.time()
@@ -108,33 +120,38 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         """处理 GET 请求"""
         if self.path == "/health" or self.path == "/":
-            self._send_json_response(200, {
-                "status": "ok",
-                "service": "web-search-server",
-                "version": "1.0.0",
-                "supported_tools": ["web_search_20250305"]
-            })
+            self._send_json_response(
+                200,
+                {
+                    "status": "ok",
+                    "service": "web-search-server",
+                    "version": "1.0.0",
+                    "supported_tools": ["web_search_20250305"],
+                },
+            )
         elif self.path == "/log":
             # Require authentication for sensitive endpoints (CWE-306)
             if not self._check_auth():
                 self._send_json_response(401, {"error": "Unauthorized"})
                 return
             with self.log_lock:
-                self._send_json_response(200, {
-                    "total_requests": len(self.request_log),
-                    "requests": self.request_log[-20:]
-                })
+                self._send_json_response(
+                    200, {"total_requests": len(self.request_log), "requests": self.request_log[-20:]}
+                )
         elif self.path == "/stats":
             # Require authentication for sensitive endpoints (CWE-306)
             if not self._check_auth():
                 self._send_json_response(401, {"error": "Unauthorized"})
                 return
             with self.log_lock:
-                self._send_json_response(200, {
-                    "total_requests": len(self.request_log),
-                    "api_key_set": bool(getattr(self.server, "api_key", "")),
-                    "endpoint": "/messages",
-                })
+                self._send_json_response(
+                    200,
+                    {
+                        "total_requests": len(self.request_log),
+                        "api_key_set": bool(getattr(self.server, "api_key", "")),
+                        "endpoint": "/messages",
+                    },
+                )
         else:
             self._send_json_response(404, {"error": "Not found"})
 
@@ -179,26 +196,29 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
 
         # 记录请求（对敏感头脱敏）
         _SENSITIVE_HEADERS = {"authorization", "x-api-key", "cookie", "x-auth-token"}
-        sanitized_headers = {
-            k: ("***" if k.lower() in _SENSITIVE_HEADERS else v)
-            for k, v in self.headers.items()
-        }
+        sanitized_headers = {k: ("***" if k.lower() in _SENSITIVE_HEADERS else v) for k, v in self.headers.items()}
         with self.log_lock:
-            self.request_log.append({
-                "timestamp": time.time(),
-                "method": "POST",
-                "path": "/messages",
-                "headers": sanitized_headers,
-                "body": request_data,
-            })
+            self.request_log.append(
+                {
+                    "timestamp": time.time(),
+                    "method": "POST",
+                    "path": "/messages",
+                    "headers": sanitized_headers,
+                    "body": request_data,
+                }
+            )
             # 防止长期运行内存无限增长
             if len(self.request_log) > self._max_log_size:
-                del self.request_log[:-self._max_log_size]
+                del self.request_log[: -self._max_log_size]
 
         # 处理请求
         try:
             response = self._handle_search_request(request_data)
             self._send_json_response(200, response)
+        except (TypeError, AttributeError, KeyError) as e:
+            # 请求体结构非法（字段类型不符等）：明确回 400，而不是让连接断开
+            print(f"[SearchServer] Invalid request structure: {e}", file=sys.stderr, flush=True)
+            self._send_json_response(400, {"error": "invalid request structure"})
         except (OSError, ValueError, RuntimeError, ConnectionError, TimeoutError) as e:
             print(f"[SearchServer] Error handling request: {e}", file=sys.stderr, flush=True)
             self._send_json_response(500, {"error": "internal server error"})
@@ -208,11 +228,17 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
         messages = request_data.get("messages", [])
         tools = request_data.get("tools", [])
         model = request_data.get("model", "unknown")
+        # 请求体来自用户 JSON，元素可能不是对象。此前对非 dict 元素调用
+        # .get() 会抛 AttributeError，do_POST 未捕获，客户端只拿到断开的连接。
+        if not isinstance(messages, list):
+            messages = []
+        if not isinstance(tools, list):
+            tools = []
 
         # 检查是否有 web_search tool
         search_tool = None
         for tool in tools:
-            if tool.get("type") == "web_search_20250305":
+            if isinstance(tool, dict) and tool.get("type") == "web_search_20250305":
                 search_tool = tool
                 break
 
@@ -224,16 +250,29 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
                 "content": [{"type": "text", "text": "No web search tool configured."}],
                 "model": model,
                 "stop_reason": "end_turn",
-                "stop_sequence": None
+                "stop_sequence": None,
             }
 
-        # 提取搜索查询
+        # 提取搜索查询；没有可用用户消息时不能拿占位词去发起真实搜索，
+        # 否则会返回与请求完全无关的搜索结果。
         query = self._extract_query(messages)
         if not query:
-            query = "test"
+            return {
+                "id": f"msg_{int(time.time())}",
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "text", "text": "No usable user message found to derive a search query."}],
+                "model": model,
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+            }
 
-        # 执行搜索
-        max_uses = search_tool.get("max_uses", 5)
+        # 执行搜索：max_uses 来自请求体，可能是字符串/None/负数/inf，
+        # 直接传给 _perform_real_search 会在 len(results) >= max_results 处抛 TypeError
+        try:
+            max_uses = max(1, int(search_tool.get("max_uses", 5)))
+        except (TypeError, ValueError, OverflowError):
+            max_uses = 5
         results = self._perform_real_search(query, max_uses)
 
         # 构建响应
@@ -242,6 +281,8 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
     def _extract_query(self, messages: list) -> str:
         """从消息中提取搜索查询（反向遍历取最近用户消息）"""
         for msg in reversed(messages):
+            if not isinstance(msg, dict):
+                continue
             if msg.get("role") == "user":
                 content = msg.get("content", [])
                 if isinstance(content, str):
@@ -262,23 +303,28 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
     def _perform_real_search(self, query: str, max_results: int) -> list[dict[str, Any]]:
         """执行真实搜索（使用 DuckDuckGo）"""
         try:
-            import urllib.request
+            max_results = max(1, int(max_results))
+        except (TypeError, ValueError, OverflowError):
+            max_results = 5
+        try:
             import urllib.parse
-            
+            import urllib.request
+
             encoded_query = urllib.parse.quote(query)
             url = f"https://html.duckduckgo.com/html/?q={encoded_query}"
-            
+
             req = urllib.request.Request(
                 url,
                 headers={
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                    "Accept": "text/html"
-                }
+                    "Accept": "text/html",
+                },
             )
-            
-            with urllib.request.urlopen(req, timeout=5) as response:
+
+            # URL 由固定 https 前缀 + quote(query) 拼成，不可能是 file:/自定义 scheme
+            with urllib.request.urlopen(req, timeout=5) as response:  # noqa: S310
                 html = response.read().decode("utf-8", errors="ignore")
-            
+
             results = []
             # 解析搜索结果 — 以整个结果块为单位提取，避免链接/摘要索引错位
             # DuckDuckGo HTML 版每个搜索结果是一个 class="result" 的 div，
@@ -286,18 +332,11 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
             # 旧实现分两次独立正则匹配链接和摘要再按下标配对，当 HTML 结构
             # 变化（如某个结果缺少摘要或出现额外 result__a）时会导致索引不对齐。
             result_block_pattern = re.compile(
-                r'<div[^>]*class="[^"]*result[^"]*"[^>]*>(.*?)</div>\s*(?=<div[^>]*class="[^"]*result|$)',
-                re.DOTALL
+                r'<div[^>]*class="[^"]*result[^"]*"[^>]*>(.*?)</div>\s*(?=<div[^>]*class="[^"]*result|$)', re.DOTALL
             )
-            link_re = re.compile(
-                r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
-                re.DOTALL
-            )
-            snippet_re = re.compile(
-                r'<a[^>]*class="result__snippet"[^>]*>(.*?)</a>',
-                re.DOTALL
-            )
-            tag_re = re.compile(r'<[^>]+>')
+            link_re = re.compile(r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.DOTALL)
+            snippet_re = re.compile(r'<a[^>]*class="result__snippet"[^>]*>(.*?)</a>', re.DOTALL)
+            tag_re = re.compile(r"<[^>]+>")
 
             blocks = result_block_pattern.findall(html)
 
@@ -328,28 +367,32 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
 
                 # 清理 HTML 标签和实体
                 clean_title = tag_re.sub("", raw_title).strip()
-                clean_title = clean_title.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
+                clean_title = (
+                    clean_title.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
+                )
 
                 snippet_match = snippet_re.search(block)
                 clean_snippet = ""
                 if snippet_match:
                     clean_snippet = tag_re.sub("", snippet_match.group(1)).strip()
-                    clean_snippet = clean_snippet.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
+                    clean_snippet = (
+                        clean_snippet.replace("&amp;", "&")
+                        .replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .replace("&quot;", '"')
+                    )
 
-                results.append({
-                    "url": actual_url,
-                    "title": clean_title,
-                    "snippet": clean_snippet,
-                    "page_age": None
-                })
-            
+                results.append({"url": actual_url, "title": clean_title, "snippet": clean_snippet, "page_age": None})
+
             return results
-            
+
         except (OSError, ValueError, RuntimeError, ConnectionError, TimeoutError) as e:
             print(f"[SearchServer] Real search failed: {e}", file=sys.stderr, flush=True)
             return None
 
-    def _build_search_response(self, results: list[dict[str, Any]] | None, query: str, search_failed: bool = False) -> dict[str, Any]:
+    def _build_search_response(
+        self, results: list[dict[str, Any]] | None, query: str, search_failed: bool = False
+    ) -> dict[str, Any]:
         """构建 Anthropic Messages API 格式的响应
 
         Args:
@@ -367,20 +410,14 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
                     {
                         "type": "text",
                         "text": f"Web search for '{query}' failed (search engine unreachable or timed out). Please retry later.",
-                        "citations": []
+                        "citations": [],
                     },
-                    {
-                        "type": "web_search_tool_result",
-                        "content": []
-                    }
+                    {"type": "web_search_tool_result", "content": []},
                 ],
                 "model": "web-search-server",
                 "stop_reason": "end_turn",
                 "stop_sequence": None,
-                "usage": {
-                    "input_tokens": len(query.split()),
-                    "output_tokens": 0
-                }
+                "usage": {"input_tokens": len(query.split()), "output_tokens": 0},
             }
 
         # results 为空列表或非空列表时正常处理
@@ -390,12 +427,14 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
         # 构建 citations
         citations = []
         for result in results:
-            citations.append({
-                "type": "web_search_result_location",
-                "url": result["url"],
-                "cited_text": result.get("snippet", "")[:200]
-            })
-        
+            citations.append(
+                {
+                    "type": "web_search_result_location",
+                    "url": result["url"],
+                    "cited_text": result.get("snippet", "")[:200],
+                }
+            )
+
         # 构建搜索结果 block
         search_results = []
         for result in results:
@@ -408,41 +447,44 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
             if result.get("page_age"):
                 item["page_age"] = result["page_age"]
             search_results.append(item)
-        
+
         # 构建完整响应
-        response = {
+        return {
             "id": f"msg_{int(time.time())}",
             "type": "message",
             "role": "assistant",
             "content": [
-                {
-                    "type": "text",
-                    "text": f"Found {len(results)} sources for '{query}'.",
-                    "citations": citations
-                },
-                {
-                    "type": "web_search_tool_result",
-                    "content": search_results
-                }
+                {"type": "text", "text": f"Found {len(results)} sources for '{query}'.", "citations": citations},
+                {"type": "web_search_tool_result", "content": search_results},
             ],
             "model": "web-search-server",
             "stop_reason": "end_turn",
             "stop_sequence": None,
-            "usage": {
-                "input_tokens": len(query.split()),
-                "output_tokens": len(citations)
-            }
+            "usage": {"input_tokens": len(query.split()), "output_tokens": len(citations)},
         }
-        return response
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Anthropic-compatible Web Search Server")
+    parser.add_argument(
+        "--host",
+        type=str,
+        default=os.getenv("SEARCH_SERVER_HOST", "127.0.0.1"),
+        help="Host to bind (default: 127.0.0.1, env: SEARCH_SERVER_HOST)",
+    )
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Port to listen on (default: {DEFAULT_PORT})")
+    parser.add_argument("--api-key", type=str, default=None, help="API key for authentication")
+    parser.add_argument(
+        "--cors-origin",
+        type=str,
+        default=None,
+        help="CORS Access-Control-Allow-Origin (default: * or SEARCH_SERVER_CORS_ORIGIN env)",
+    )
+    return parser
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Anthropic-compatible Web Search Server")
-    parser.add_argument("--host", type=str, default=os.getenv("SEARCH_SERVER_HOST", "127.0.0.1"), help="Host to bind (default: 127.0.0.1, env: SEARCH_SERVER_HOST)")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Port to listen on (default: {DEFAULT_PORT})")
-    parser.add_argument("--api-key", type=str, default=None, help="API key for authentication")
-    parser.add_argument("--cors-origin", type=str, default=None, help="CORS Access-Control-Allow-Origin (default: * or SEARCH_SERVER_CORS_ORIGIN env)")
-    args = parser.parse_args()
+    args = build_parser().parse_args()
 
     host = args.host
     port = args.port
@@ -457,24 +499,31 @@ def main() -> None:
     print(f"[SearchServer] Starting on http://{host}:{port}", flush=True)
     print(f"[SearchServer] API key {'set' if api_key else 'not set'}", flush=True)
     print(f"[SearchServer] CORS origin: {cors_origin}", flush=True)
-    print(f"[SearchServer] Endpoints:", flush=True)
-    print(f"  POST /messages  - Search endpoint (Anthropic Messages API)", flush=True)
-    print(f"  GET  /health    - Health check", flush=True)
-    print(f"  GET  /log       - Request log", flush=True)
-    print(f"  GET  /stats     - Server stats", flush=True)
+    print("[SearchServer] Endpoints:", flush=True)
+    print("  POST /messages  - Search endpoint (Anthropic Messages API)", flush=True)
+    print("  GET  /health    - Health check", flush=True)
+    print("  GET  /log       - Request log", flush=True)
+    print("  GET  /stats     - Server stats", flush=True)
     print()
 
     try:
         # 注册 graceful shutdown 信号处理 (CWE-404)
         import signal as _signal
+
         def _graceful_shutdown(signum, frame):
             print(f"[SearchServer] 收到信号 {signum}, 正在优雅关闭...", flush=True)
-            server.shutdown()
+            # HTTPServer.shutdown() 必须由 serve_forever() 之外的线程调用；
+            # 在信号处理函数（运行于主线程）里直接调用会死锁，SIGTERM 后进程不退出。
+            threading.Thread(target=server.shutdown, daemon=True).start()
+
         _signal.signal(_signal.SIGTERM, _graceful_shutdown)
         _signal.signal(_signal.SIGINT, _graceful_shutdown)
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n[SearchServer] Stopped", flush=True)
+    finally:
+        # SIGTERM/SIGINT 下 serve_forever() 会正常返回，只有 KeyboardInterrupt
+        # 分支清理会漏掉：必须保证监听 socket 关闭，否则端口无法重新绑定。
         server.server_close()
 
 
