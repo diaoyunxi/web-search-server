@@ -143,6 +143,50 @@ class TestInfiniteLimits(unittest.TestCase):
         self.assertTrue(results)
 
 
+class TestLooseParsingFallback(unittest.TestCase):
+    def setUp(self):
+        self.handler = wss.SearchRequestHandler.__new__(wss.SearchRequestHandler)
+
+    def test_fallback_returns_every_link(self):
+        html = "".join(
+            f'<a class="result__a" href="https://example.com/{i}">R{i}</a>'
+            f'<a class="result__snippet">snip{i}</a>'
+            for i in range(4)
+        )
+
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return html.encode("utf-8")
+
+        with mock.patch("urllib.request.urlopen", return_value=_Resp()):
+            results = self.handler._perform_real_search("q", 5)
+        self.assertEqual([r["url"] for r in results], [f"https://example.com/{i}" for i in range(4)])
+        self.assertEqual([r["snippet"] for r in results], [f"snip{i}" for i in range(4)])
+
+    def test_fallback_respects_max_results(self):
+        html = "".join(f'<a class="result__a" href="https://example.com/{i}">R{i}</a>' for i in range(6))
+
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return html.encode("utf-8")
+
+        with mock.patch("urllib.request.urlopen", return_value=_Resp()):
+            results = self.handler._perform_real_search("q", 2)
+        self.assertEqual(len(results), 2)
+
+
 class TestShutdownClosesSocket(unittest.TestCase):
     def test_serve_forever_returning_normally_closes_server(self):
         fake_server = mock.MagicMock()
