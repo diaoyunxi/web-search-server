@@ -106,7 +106,9 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
 
         if not required_key:
             return True  # 未设置密钥时允许所有请求
-        return hmac.compare_digest(api_key, required_key)
+        # compare_digest 的 str 重载只接受 ASCII；请求头可携带任意 Unicode，
+        # 直接比较会在非 ASCII key 上抛 TypeError 并让连接断开。统一编码后再比。
+        return hmac.compare_digest(api_key.encode("utf-8"), required_key.encode("utf-8"))
 
     def do_OPTIONS(self) -> None:
         """处理 CORS 预检请求"""
