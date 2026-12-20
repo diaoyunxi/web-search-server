@@ -337,7 +337,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
 
             matches = list(link_re.finditer(html))
             blocks = [
-                html[m.start(): matches[i + 1].start() if i + 1 < len(matches) else len(html)]
+                html[m.start() : matches[i + 1].start() if i + 1 < len(matches) else len(html)]
                 for i, m in enumerate(matches)
             ]
 
