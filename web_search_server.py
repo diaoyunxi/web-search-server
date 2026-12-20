@@ -340,9 +340,15 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
 
             blocks = result_block_pattern.findall(html)
 
-            # 如果按块提取无结果，回退到宽松模式：在整个 HTML 上逐条匹配
+            # 如果按块提取无结果，回退到宽松模式：在整个 HTML 上逐条匹配。
+            # 把每条链接到「下一条链接」之间的片段当作一个结果块，否则
+            # 直接传整个 html 时 link_re.search() 只会取到第一条结果。
             if not blocks:
-                blocks = [html]
+                matches = list(link_re.finditer(html))
+                blocks = [
+                    html[m.start() : matches[i + 1].start() if i + 1 < len(matches) else len(html)]
+                    for i, m in enumerate(matches)
+                ]
 
             for block in blocks:
                 if len(results) >= max_results:
