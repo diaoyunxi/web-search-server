@@ -11,7 +11,7 @@ Anthropic Messages API 兼容的搜索服务器
 环境变量:
     DEEPSEEK_API_KEY  - API 密钥（可选）
     SEARCH_SERVER_HOST - 绑定地址，默认 127.0.0.1（仅本机访问）
-    SEARCH_SERVER_PORT - 端口号，默认 8000
+    SEARCH_SERVER_PORT - 端口号，默认 18923
 """
 
 import argparse
@@ -31,11 +31,13 @@ from typing import Any
 # 默认配置
 # doc/cli.md 与 doc/03-启动.md 都声明 SEARCH_SERVER_PORT 可覆盖端口；
 # 此前 DEFAULT_PORT 只写死 18923，环境变量被完全忽略。
-def _env_int(name: str, default: int) -> int:
+def _env_int(name: str, default: int, *, minimum: int = 1, maximum: int = 65535) -> int:
     try:
-        return int(os.environ.get(name, default))
-    except (TypeError, ValueError):
+        value = int(os.environ.get(name, default))
+    except (TypeError, ValueError, OverflowError):
         return default
+    # 数字但超出端口范围时 HTTPServer 绑定会抛异常导致服务起不来，回退到默认值
+    return value if minimum <= value <= maximum else default
 
 
 DEFAULT_PORT = _env_int("SEARCH_SERVER_PORT", 18923)
@@ -251,16 +253,25 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
                 "stop_sequence": None,
             }
 
-        # 提取搜索查询
+        # 提取搜索查询；没有可用用户消息时不能拿占位词去发起真实搜索，
+        # 否则会返回与请求完全无关的搜索结果。
         query = self._extract_query(messages)
         if not query:
-            query = "test"
+            return {
+                "id": f"msg_{int(time.time())}",
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "text", "text": "No usable user message found to derive a search query."}],
+                "model": model,
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+            }
 
-        # 执行搜索：max_uses 来自请求体，可能是字符串/None/负数，
+        # 执行搜索：max_uses 来自请求体，可能是字符串/None/负数/inf，
         # 直接传给 _perform_real_search 会在 len(results) >= max_results 处抛 TypeError
         try:
             max_uses = max(1, int(search_tool.get("max_uses", 5)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             max_uses = 5
         results = self._perform_real_search(query, max_uses)
 
@@ -293,7 +304,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
         """执行真实搜索（使用 DuckDuckGo）"""
         try:
             max_results = max(1, int(max_results))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             max_results = 5
         try:
             import urllib.parse
@@ -453,7 +464,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
         }
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Anthropic-compatible Web Search Server")
     parser.add_argument(
         "--host",
@@ -469,7 +480,11 @@ def main() -> None:
         default=None,
         help="CORS Access-Control-Allow-Origin (default: * or SEARCH_SERVER_CORS_ORIGIN env)",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
 
     host = args.host
     port = args.port
@@ -506,6 +521,9 @@ def main() -> None:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n[SearchServer] Stopped", flush=True)
+    finally:
+        # SIGTERM/SIGINT 下 serve_forever() 会正常返回，只有 KeyboardInterrupt
+        # 分支清理会漏掉：必须保证监听 socket 关闭，否则端口无法重新绑定。
         server.server_close()
 
 
