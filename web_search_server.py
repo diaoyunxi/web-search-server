@@ -286,6 +286,8 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
             if msg.get("role") == "user":
                 content = msg.get("content", [])
                 if isinstance(content, str):
+                    if not content.strip():
+                        continue
                     match = re.search(r"Perform a web search for the query: (.+)", content)
                     if match:
                         return match.group(1)
@@ -294,6 +296,10 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
                     for item in content:
                         if isinstance(item, dict) and item.get("type") == "text":
                             text = item.get("text", "")
+                            # 多段 content 中前面的空/非字符串 text 块不代表用户意图，
+                            # 直接返回会让整条消息被判为"无可用用户消息"而放弃搜索
+                            if not isinstance(text, str) or not text.strip():
+                                continue
                             match = re.search(r"Perform a web search for the query: (.+)", text)
                             if match:
                                 return match.group(1)
