@@ -326,23 +326,20 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
                 html = response.read().decode("utf-8", errors="ignore")
 
             results = []
-            # 解析搜索结果 — 以整个结果块为单位提取，避免链接/摘要索引错位
-            # DuckDuckGo HTML 版每个搜索结果是一个 class="result" 的 div，
-            # 内部包含 result__a (标题链接) 和 result__snippet (摘要)。
-            # 旧实现分两次独立正则匹配链接和摘要再按下标配对，当 HTML 结构
-            # 变化（如某个结果缺少摘要或出现额外 result__a）时会导致索引不对齐。
-            result_block_pattern = re.compile(
-                r'<div[^>]*class="[^"]*result[^"]*"[^>]*>(.*?)</div>\s*(?=<div[^>]*class="[^"]*result|$)', re.DOTALL
-            )
+            # 解析搜索结果 — 以链接为锚点切块，避免链接/摘要索引错位。
+            # DuckDuckGo HTML 版每条结果有一个 result__a 链接，摘要位于它之后、
+            # 下一条链接之前。旧实现用 <div class="result"> 切块，页面结构变化
+            # （容器改名、无容器、嵌套 div）时会退化成把整个 HTML 当一块，
+            # 只取到第一条结果，max_results 也随之失效。
             link_re = re.compile(r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.DOTALL)
             snippet_re = re.compile(r'<a[^>]*class="result__snippet"[^>]*>(.*?)</a>', re.DOTALL)
             tag_re = re.compile(r"<[^>]+>")
 
-            blocks = result_block_pattern.findall(html)
-
-            # 如果按块提取无结果，回退到宽松模式：在整个 HTML 上逐条匹配
-            if not blocks:
-                blocks = [html]
+            matches = list(link_re.finditer(html))
+            blocks = [
+                html[m.start(): matches[i + 1].start() if i + 1 < len(matches) else len(html)]
+                for i, m in enumerate(matches)
+            ]
 
             for block in blocks:
                 if len(results) >= max_results:
