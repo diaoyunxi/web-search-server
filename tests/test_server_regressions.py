@@ -90,6 +90,26 @@ class _FakeResponse:
         )
 
 
+class TestEnvRateLimit(unittest.TestCase):
+    def test_rate_limit_env_is_honoured(self):
+        with mock.patch.dict(os.environ, {"SEARCH_SERVER_MAX_REQUESTS_PER_MINUTE": "3"}):
+            reloaded = importlib.reload(wss)
+            self.addCleanup(importlib.reload, wss)
+            self.assertEqual(reloaded.MAX_REQUESTS_PER_MINUTE, 3)
+            reloaded._request_counts.clear()
+            for _ in range(3):
+                self.assertTrue(reloaded._check_rate_limit("1.2.3.4"))
+            self.assertFalse(reloaded._check_rate_limit("1.2.3.4"))
+
+    def test_invalid_rate_limit_env_falls_back(self):
+        for raw in ("not-a-number", "0", "-1", "1000001"):
+            with self.subTest(raw=raw):
+                with mock.patch.dict(os.environ, {"SEARCH_SERVER_MAX_REQUESTS_PER_MINUTE": raw}):
+                    reloaded = importlib.reload(wss)
+                    self.addCleanup(importlib.reload, wss)
+                    self.assertEqual(reloaded.MAX_REQUESTS_PER_MINUTE, 30)
+
+
 class TestMaxUses(unittest.TestCase):
     def setUp(self):
         self.handler = wss.SearchRequestHandler.__new__(wss.SearchRequestHandler)

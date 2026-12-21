@@ -9,9 +9,11 @@ Anthropic Messages API 兼容的搜索服务器
     python3 web_search_server.py [--host 127.0.0.1] [--port 18923] [--api-key your-key]
 
 环境变量:
-    DEEPSEEK_API_KEY  - API 密钥（可选）
-    SEARCH_SERVER_HOST - 绑定地址，默认 127.0.0.1（仅本机访问）
-    SEARCH_SERVER_PORT - 端口号，默认 18923
+    DEEPSEEK_API_KEY                      - API 密钥（可选）
+    SEARCH_SERVER_HOST                    - 绑定地址，默认 127.0.0.1（仅本机访问）
+    SEARCH_SERVER_PORT                    - 端口号，默认 18923
+    SEARCH_SERVER_CORS_ORIGIN             - Access-Control-Allow-Origin，默认 *
+    SEARCH_SERVER_MAX_REQUESTS_PER_MINUTE - 每 IP 每分钟请求上限，默认 30
 """
 
 import argparse
@@ -36,7 +38,7 @@ def _env_int(name: str, default: int, *, minimum: int = 1, maximum: int = 65535)
         value = int(os.environ.get(name, default))
     except (TypeError, ValueError, OverflowError):
         return default
-    # 数字但超出端口范围时 HTTPServer 绑定会抛异常导致服务起不来，回退到默认值
+    # 数字但超出允许范围时回退默认值，避免非法配置让服务启动失败或限流失效
     return value if minimum <= value <= maximum else default
 
 
@@ -52,7 +54,10 @@ BODY_READ_TIMEOUT = 10
 
 # === Rate Limiting ===
 
-MAX_REQUESTS_PER_MINUTE = 30  # 每 IP 每分钟最大请求数
+# 部署文档要求可按环境调整限流阈值，硬编码会让该建议失效；非法值回退到 30
+MAX_REQUESTS_PER_MINUTE = _env_int(
+    "SEARCH_SERVER_MAX_REQUESTS_PER_MINUTE", 30, minimum=1, maximum=1_000_000
+)
 _request_counts: dict[str, list[float]] = defaultdict(list)
 
 
