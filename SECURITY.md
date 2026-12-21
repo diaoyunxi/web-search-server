@@ -34,7 +34,7 @@ If you discover a security vulnerability in this project, please report it respo
 
 The following are in scope:
 
-- Code in the `main` branch
+- Code in the default branch
 - Dependencies with known CVEs
 - Authentication and authorization bypass
 - Data leakage or information disclosure
@@ -50,9 +50,9 @@ The following are in scope:
 
 ## Security Best Practices for Deployment
 
-1. **Bind to localhost**: Set `HOST=127.0.0.1` unless external access is required
-2. **Use API keys**: Set `API_KEY` environment variable for production deployments
-3. **Rate limiting**: Configure `MAX_REQUESTS_PER_MINUTE` to prevent abuse
+1. **Bind to localhost**: Leave `SEARCH_SERVER_HOST` unset (defaults to `127.0.0.1`) unless external access is required
+2. **Use API keys**: Set `DEEPSEEK_API_KEY` for production deployments
+3. **Rate limiting**: Set `SEARCH_SERVER_MAX_REQUESTS_PER_MINUTE` (default `30`) to prevent abuse
 4. **HTTPS**: Use a reverse proxy (Caddy, Nginx) with TLS in production
 5. **Firewall**: Restrict network access to the server port
 6. **Updates**: Keep dependencies up to date via Dependabot alerts
