@@ -19,8 +19,8 @@ class _FakeResponse:
     def __exit__(self, *args):
         return False
 
-    def read(self):
-        return self.html
+    def read(self, size=-1):
+        return self.html if size == -1 else self.html[:size]
 
 
 # 没有 class="result" 容器：旧实现会把整个 HTML 当成一块，只取第一条链接
@@ -48,6 +48,14 @@ class TestSearchResultParsing(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=_FakeResponse(_NO_CONTAINER_HTML)):
             results = self.handler._perform_real_search("q", 2)
         self.assertEqual(len(results), 2)
+
+    def test_oversized_page_returns_none_instead_of_buffering(self):
+        from web_search_server import MAX_SEARCH_HTML_SIZE
+
+        huge = _NO_CONTAINER_HTML + b"x" * MAX_SEARCH_HTML_SIZE
+        with mock.patch("urllib.request.urlopen", return_value=_FakeResponse(huge)) as urlopen:
+            results = self.handler._perform_real_search("q", 5)
+        self.assertIsNone(results, "超限页面应按搜索失败处理，而不是整页读入解析")
 
 
 if __name__ == "__main__":

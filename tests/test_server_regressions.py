@@ -81,13 +81,14 @@ class _FakeResponse:
     def __exit__(self, *args):
         return False
 
-    def read(self):
-        return (
+    def read(self, size=-1):
+        data = (
             b'<div class="result"><a class="result__a" href="https://a.com">A</a>'
             b'<a class="result__snippet">snip</a></div>'
             b'<div class="result"><a class="result__a" href="https://b.com">B</a>'
             b'<a class="result__snippet">snip2</a></div>'
         )
+        return data if size == -1 else data[:size]
 
 
 class TestMaxUses(unittest.TestCase):
