@@ -39,6 +39,29 @@ class TestCheckAuth(unittest.TestCase):
     def test_no_key_configured_allows_all(self):
         self.assertTrue(self._handler("中文", api_key="")._check_auth())
 
+    def _bearer_handler(self, authorization, api_key="secret"):
+        handler = wss.SearchRequestHandler.__new__(wss.SearchRequestHandler)
+        handler.server = _Server(api_key)
+        handler.headers = {"Authorization": authorization}
+        return handler
+
+    def test_bearer_scheme_is_case_insensitive(self):
+        for header in ("Bearer secret", "bearer secret", "BEARER secret"):
+            with self.subTest(header=header):
+                self.assertTrue(self._bearer_handler(header)._check_auth())
+
+    def test_bearer_with_extra_spaces(self):
+        self.assertTrue(self._bearer_handler("Bearer   secret")._check_auth())
+
+    def test_credentials_are_not_stripped_of_repeated_scheme(self):
+        self.assertFalse(self._bearer_handler("Bearer Bearer secret")._check_auth())
+
+    def test_x_api_key_takes_precedence(self):
+        handler = wss.SearchRequestHandler.__new__(wss.SearchRequestHandler)
+        handler.server = _Server("secret")
+        handler.headers = {"X-Api-Key": "secret", "Authorization": "Bearer wrong"}
+        self.assertTrue(handler._check_auth())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

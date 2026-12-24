@@ -101,7 +101,13 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
 
     def _check_auth(self) -> bool:
         """检查 API 密钥认证"""
-        api_key = self.headers.get("X-Api-Key", "") or self.headers.get("Authorization", "").replace("Bearer ", "")
+        api_key = self.headers.get("X-Api-Key", "")
+        if not api_key:
+            auth_header = self.headers.get("Authorization", "")
+            # 按认证方案拆分而非全局字符串替换：scheme 大小写不敏感，
+            # 且只剥离开头的 "Bearer "，不会改动凭据内容本身。
+            scheme, _, credentials = auth_header.partition(" ")
+            api_key = credentials.strip() if scheme.lower() == "bearer" else auth_header
         required_key = getattr(self.server, "api_key", "")
 
         if not required_key:
