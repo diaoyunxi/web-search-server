@@ -195,6 +195,13 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             self._send_json_response(400, {"error": "Invalid JSON"})
             return
+        except UnicodeDecodeError:
+            # json.loads(bytes) 内部会做编码探测：字节不是合法 UTF-8 且没有 BOM 时
+            # 抛 UnicodeDecodeError。它既不是 json.JSONDecodeError 也不是
+            # UnicodeError 之外的其它类型，会穿透 do_POST 的所有 except 分支，
+            # 客户端拿不到 400 而是被直接重置连接。
+            self._send_json_response(400, {"error": "Invalid JSON encoding"})
+            return
 
         # 记录请求（对敏感头脱敏）
         _SENSITIVE_HEADERS = {"authorization", "x-api-key", "cookie", "x-auth-token"}
