@@ -87,8 +87,22 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
         return log
 
     def log_message(self, format: str, *args: Any) -> None:
-        """覆盖默认日志输出"""
-        print(f"[SearchServer] {args[0]}", file=sys.stderr, flush=True)
+        """覆盖默认日志输出
+
+        标准库的约定是 `format % args`：
+
+        - log_request 调用 log_message('"%s" %s %s', requestline, code, size)
+        - log_error    调用 log_message(format, *args)
+
+        之前这里只打印 args[0]，导致状态码（200/401/404...）和错误描述全部丢失，
+        不同状态的请求在日志里长得一模一样；无参数调用时还会抛 IndexError。
+        """
+        try:
+            message = format % args
+        except (TypeError, ValueError):
+            # 格式化串与参数不匹配时退回原始内容，不能让日志本身打断请求处理
+            message = format
+        print(f"[SearchServer] {message}", file=sys.stderr, flush=True)
 
     def _send_json_response(self, status_code: int, data: dict[str, Any]) -> None:
         """发送 JSON 响应"""
