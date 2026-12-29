@@ -308,6 +308,49 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
                             return text
         return ""
 
+    def _resolve_result_url(self, raw_href: str) -> str | None:
+        """把搜索结果里的 href 解析成可用的绝对 http(s) URL。
+
+        DuckDuckGo HTML 版的结果链接有两种形态：
+
+        - 直接的绝对 URL：``https://example.com/a``
+        - 重定向链接：``/l/?uddg=<urlencoded>&rut=...``
+
+        对重定向链接还原出真实 URL。其余形态（相对路径、协议相对链接、
+        锚点、``javascript:`` / ``data:`` 等非 http scheme）一律丢弃：
+
+        - 相对路径带 query 但没有 uddg 时，旧实现走 ``if parsed_qs:`` 分支，
+          永远到不了丢弃逻辑，会把 ``/l/?q=1`` 原样当成结果 URL 返回；
+        - 非 http(s) 的 scheme 完全不校验，``javascript:alert(1)`` 会进入
+          响应的 url 字段和 citations，客户端渲染时就是 XSS 载体。
+
+        Returns:
+            规范化后的绝对 URL；不可用时返回 None。
+        """
+        import urllib.parse
+
+        href = raw_href.strip()
+        if not href:
+            return None
+
+        parsed = urllib.parse.urlparse(href)
+
+        # DDG 重定向链接：从 uddg 参数还原真实 URL
+        if parsed.path.startswith("/l/"):
+            params = urllib.parse.parse_qs(parsed.query)
+            uddg = params.get("uddg", [None])[0]
+            if not uddg:
+                return None
+            href = urllib.parse.unquote(uddg)
+            parsed = urllib.parse.urlparse(href)
+
+        # 只接受 http/https，且必须有主机名
+        if parsed.scheme.lower() not in ("http", "https"):
+            return None
+        if not parsed.netloc:
+            return None
+        return href
+
     def _perform_real_search(self, query: str, max_results: int) -> list[dict[str, Any]]:
         """执行真实搜索（使用 DuckDuckGo）"""
         try:
@@ -359,15 +402,9 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
                 raw_title = link_match.group(2)
 
                 # 从 DDG 重定向链接 /l/?uddg=URL&... 中提取真实 URL
-                actual_url = raw_href
-                parsed_qs = urllib.parse.urlparse(raw_href).query
-                if parsed_qs:
-                    params = urllib.parse.parse_qs(parsed_qs)
-                    uddg = params.get("uddg", [None])[0]
-                    if uddg:
-                        actual_url = urllib.parse.unquote(uddg)
-                elif raw_href.startswith("/"):
-                    # 相对路径但无 uddg 参数，丢弃
+                actual_url = self._resolve_result_url(raw_href)
+                if actual_url is None:
+                    # 不是可用的绝对 http(s) 链接，丢弃
                     continue
 
                 # 清理 HTML 标签和实体
