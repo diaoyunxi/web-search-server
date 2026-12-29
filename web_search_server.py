@@ -16,6 +16,7 @@ Anthropic Messages API 兼容的搜索服务器
 
 import argparse
 import hmac
+import http.client
 import json
 import os
 import re
@@ -392,6 +393,14 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
             return results
 
         except (OSError, ValueError, RuntimeError, ConnectionError, TimeoutError) as e:
+            print(f"[SearchServer] Real search failed: {e}", file=sys.stderr, flush=True)
+            return None
+        except http.client.HTTPException as e:
+            # 上游返回体被截断时 urllib 抛 http.client.IncompleteRead
+            # （继承 HTTPException，不是 OSError 子类），HTTP 协议级错误
+            # （BadStatusLine / InvalidURL 之类）同样落在这里。二者都不会被
+            # 上面的分支捕获，会穿透到 socketserver，客户端拿不到 500 JSON
+            # 而是被直接断开连接。
             print(f"[SearchServer] Real search failed: {e}", file=sys.stderr, flush=True)
             return None
 
