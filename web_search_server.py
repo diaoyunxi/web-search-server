@@ -290,7 +290,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
                 if isinstance(content, str):
                     if not content.strip():
                         continue
-                    match = re.search(r"Perform a web search for the query: (.+)", content)
+                    match = re.search(r"Perform a web search for the query: (.+)", content, re.DOTALL)
                     if match:
                         return match.group(1)
                     return content
@@ -302,7 +302,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
                             # 直接返回会让整条消息被判为"无可用用户消息"而放弃搜索
                             if not isinstance(text, str) or not text.strip():
                                 continue
-                            match = re.search(r"Perform a web search for the query: (.+)", text)
+                            match = re.search(r"Perform a web search for the query: (.+)", text, re.DOTALL)
                             if match:
                                 return match.group(1)
                             return text
