@@ -49,6 +49,12 @@ DEFAULT_CORS_ORIGIN = os.environ.get("SEARCH_SERVER_CORS_ORIGIN", "*")
 MAX_BODY_SIZE = 1 * 1024 * 1024
 BODY_READ_TIMEOUT = 10
 
+# 单条请求日志里 body 最多保留的字符数。请求体本身允许到 MAX_BODY_SIZE
+# (1 MiB)，若原样存进日志，_max_log_size=1000 条满 body 的日志会占用约
+# 1 GiB 内存，「防止长期运行内存无限增长」的意图完全落空 (CWE-400)。
+# 日志只用于排查问题，截断后仍能看出请求的大致形态。
+LOG_BODY_MAX_CHARS = 4096
+
 
 # === Rate Limiting ===
 
@@ -85,6 +91,77 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
             log = []
             self.server.request_log = log
         return log
+
+    @classmethod
+    def _truncate_for_log(cls, value: Any, max_chars: int = LOG_BODY_MAX_CHARS) -> Any:
+        """把请求体缩到日志可接受的体积。
+
+        日志保留条数上限是 _max_log_size(1000)，而请求体上限是
+        MAX_BODY_SIZE(1 MiB)。两者相乘意味着日志最坏可占用约 1 GiB 内存，
+        与「防止长期运行内存无限增长」的注释意图相反。
+
+        这里按**整体字符预算**截断（而不是逐个字符串截断）：一个 1 MiB 的
+        请求体可能由上千个小字段组成，逐字段截断并不能显著降低体积。
+
+        原始 request_data 不受影响，响应仍按完整内容生成。
+        """
+        try:
+            size = len(json.dumps(value, ensure_ascii=False))
+        except (TypeError, ValueError):
+            # 含不可 JSON 序列化的对象（如 object()）：整个请求体虽然通过了
+            # json.loads，但存入日志后再由 GET /log 做 json.dumps 会失败，
+            # 导致 /log 端点 500。此处退化为 repr 字符串。
+            return repr(value)[:max_chars]
+        if size <= max_chars:
+            return value
+        return cls._truncate_value(value, max_chars)
+
+    @classmethod
+    def _truncate_value(cls, value: Any, budget: int) -> Any:
+        """在总字符预算内截断嵌套结构，budget 会随消耗递减。"""
+        if budget <= 0:
+            return "...[truncated]"
+        if isinstance(value, str):
+            if len(value) <= budget:
+                return value
+            return value[:budget] + f"...[truncated {len(value) - budget} chars]"
+        if isinstance(value, list):
+            out: list[Any] = []
+            remaining = budget
+            for index, item in enumerate(value):
+                if remaining <= 0:
+                    out.append(f"...[truncated {len(value) - index} items]")
+                    break
+                truncated = cls._truncate_value(item, remaining)
+                remaining -= cls._approx_size(truncated)
+                out.append(truncated)
+            return out
+        if isinstance(value, dict):
+            out_dict: dict[Any, Any] = {}
+            remaining = budget
+            for index, (key, item) in enumerate(value.items()):
+                if remaining <= 0:
+                    out_dict["...truncated..."] = f"{len(value) - index} more keys"
+                    break
+                truncated = cls._truncate_value(item, remaining)
+                remaining -= cls._approx_size(truncated)
+                out_dict[key] = truncated
+            return out_dict
+        if value is None or isinstance(value, (bool, int, float)):
+            return value
+        # 其它类型（如 object()）在最终的 json.dumps 中无法序列化，
+        # 统一转成字符串，保证 GET /log 的响应始终能正常编码。
+        return str(value)
+
+    @staticmethod
+    def _approx_size(value: Any) -> int:
+        """估算截断后片段占用的字符数。"""
+        if isinstance(value, str):
+            return len(value)
+        try:
+            return len(json.dumps(value, ensure_ascii=False, default=str))
+        except (TypeError, ValueError):
+            return 0
 
     def log_message(self, format: str, *args: Any) -> None:
         """覆盖默认日志输出"""
@@ -199,6 +276,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
         # 记录请求（对敏感头脱敏）
         _SENSITIVE_HEADERS = {"authorization", "x-api-key", "cookie", "x-auth-token"}
         sanitized_headers = {k: ("***" if k.lower() in _SENSITIVE_HEADERS else v) for k, v in self.headers.items()}
+        logged_body = self._truncate_for_log(request_data)
         with self.log_lock:
             self.request_log.append(
                 {
@@ -206,7 +284,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
                     "method": "POST",
                     "path": "/messages",
                     "headers": sanitized_headers,
-                    "body": request_data,
+                    "body": logged_body,
                 }
             )
             # 防止长期运行内存无限增长
