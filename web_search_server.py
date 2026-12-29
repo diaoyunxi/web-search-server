@@ -54,6 +54,10 @@ BODY_READ_TIMEOUT = 10
 
 MAX_REQUESTS_PER_MINUTE = 30  # 每 IP 每分钟最大请求数
 _request_counts: dict[str, list[float]] = defaultdict(list)
+# 限流表最多跟踪多少个不同的 IP。过期 IP 的时间戳会被清空，但它的 key
+# 一直留在 dict 里；不限制 IP 数量的话，攻击者用大量不同来源 IP 就能让
+# 这个字典无界增长 (CWE-400)。超出后淘汰最久未活跃的那些。
+MAX_TRACKED_IPS = 10000
 
 
 def _check_rate_limit(client_ip: str) -> bool:
@@ -62,7 +66,26 @@ def _check_rate_limit(client_ip: str) -> bool:
     if len(_request_counts[client_ip]) >= MAX_REQUESTS_PER_MINUTE:
         return False
     _request_counts[client_ip].append(now)
+    _prune_rate_limit_table(now)
     return True
+
+
+def _prune_rate_limit_table(now: float) -> None:
+    """清理限流表：删除已过期的 IP，并限制跟踪的 IP 总数。
+
+    过期判定基于 now 与该 IP 最后一次请求时间的间隔，不能只看时间戳
+    列表是否为空 —— 其它 IP 的旧时间戳并不会自动被清掉。
+    """
+    expired = [ip for ip, stamps in _request_counts.items() if not stamps or now - stamps[-1] >= 60]
+    for ip in expired:
+        del _request_counts[ip]
+
+    if len(_request_counts) <= MAX_TRACKED_IPS:
+        return
+    # 按最后一次请求时间排序，淘汰最久未活跃的 IP
+    ordered = sorted(_request_counts.items(), key=lambda item: item[1][-1])
+    for ip, _ in ordered[: len(_request_counts) - MAX_TRACKED_IPS]:
+        del _request_counts[ip]
 
 
 class SearchRequestHandler(BaseHTTPRequestHandler):
@@ -121,6 +144,13 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         """处理 GET 请求"""
+        # /log 会返回最近 20 条请求日志（含请求内容），/stats 返回服务状态，
+        # 这两个端点不受限流保护时可以被用来高频拉取，属于可被滥用的资源。
+        # /health 是轻量探针，不消耗配额。
+        if self.path in ("/log", "/stats"):
+            if not _check_rate_limit(self.client_address[0]):
+                self._send_json_response(429, {"error": "Too many requests. Please try again later."})
+                return
         if self.path == "/health" or self.path == "/":
             self._send_json_response(
                 200,
