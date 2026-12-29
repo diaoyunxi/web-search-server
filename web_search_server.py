@@ -119,9 +119,22 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Api-Key, anthropic-version")
         self.end_headers()
 
+    def _route_path(self) -> str:
+        """返回用于路由匹配的路径（去掉 query string）。
+
+        ``BaseHTTPRequestHandler.path`` 是原始请求目标，包含 query string：
+
+            GET /health?probe=1 HTTP/1.1  ->  self.path == "/health?probe=1"
+
+        直接拿它做精确匹配会让任何带 query 的请求都落到 404 分支——监控探针、
+        缓存穿透参数、客户端 SDK 默认追加的参数都会让健康检查莫名失败。
+        """
+        return self.path.split("?", 1)[0]
+
     def do_GET(self) -> None:
         """处理 GET 请求"""
-        if self.path == "/health" or self.path == "/":
+        route_path = self._route_path()
+        if route_path == "/health" or route_path == "/":
             self._send_json_response(
                 200,
                 {
@@ -131,7 +144,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
                     "supported_tools": ["web_search_20250305"],
                 },
             )
-        elif self.path == "/log":
+        elif route_path == "/log":
             # Require authentication for sensitive endpoints (CWE-306)
             if not self._check_auth():
                 self._send_json_response(401, {"error": "Unauthorized"})
@@ -140,7 +153,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
                 self._send_json_response(
                     200, {"total_requests": len(self.request_log), "requests": self.request_log[-20:]}
                 )
-        elif self.path == "/stats":
+        elif route_path == "/stats":
             # Require authentication for sensitive endpoints (CWE-306)
             if not self._check_auth():
                 self._send_json_response(401, {"error": "Unauthorized"})
@@ -164,7 +177,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
         if not _check_rate_limit(client_ip):
             self._send_json_response(429, {"error": "Too many requests. Please try again later."})
             return
-        if self.path != "/messages":
+        if self._route_path() != "/messages":
             self._send_json_response(404, {"error": "Not found"})
             return
 
