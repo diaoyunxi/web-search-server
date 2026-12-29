@@ -195,6 +195,13 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             self._send_json_response(400, {"error": "Invalid JSON"})
             return
+        except RecursionError:
+            # 深层嵌套的 JSON（大量 [] / {}）会让 json.loads 抛 RecursionError，
+            # 它不是 JSONDecodeError 的子类，会穿透 do_POST 的所有 except 分支，
+            # 客户端只拿到被重置的连接而不是 400 响应。
+            print("[SearchServer] JSON nesting too deep", file=sys.stderr, flush=True)
+            self._send_json_response(400, {"error": "Invalid JSON"})
+            return
 
         # 记录请求（对敏感头脱敏）
         _SENSITIVE_HEADERS = {"authorization", "x-api-key", "cookie", "x-auth-token"}
