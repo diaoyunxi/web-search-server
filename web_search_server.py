@@ -469,6 +469,22 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
         }
 
 
+def _port_in_range(value: str) -> int:
+    """校验 --port 必须是 1-65535 的整数。
+
+    环境变量 SEARCH_SERVER_PORT 走 _env_int()，越界会回退到默认值；但命令行
+    --port 此前没有任何范围校验，70000 / -1 会直接传给 HTTPServer，绑定时抛
+    未捕获的 OverflowError 堆栈。
+    """
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"invalid port value: {value!r} (expected an integer 1-65535)") from None
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"invalid port value: {value!r} (expected an integer 1-65535)")
+    return port
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Anthropic-compatible Web Search Server")
     parser.add_argument(
@@ -477,7 +493,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.getenv("SEARCH_SERVER_HOST", "127.0.0.1"),
         help="Host to bind (default: 127.0.0.1, env: SEARCH_SERVER_HOST)",
     )
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Port to listen on (default: {DEFAULT_PORT})")
+    parser.add_argument(
+        "--port",
+        type=_port_in_range,
+        default=DEFAULT_PORT,
+        help=f"Port to listen on, 1-65535 (default: {DEFAULT_PORT})",
+    )
     parser.add_argument("--api-key", type=str, default=None, help="API key for authentication")
     parser.add_argument(
         "--cors-origin",
