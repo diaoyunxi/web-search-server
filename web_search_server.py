@@ -49,6 +49,12 @@ DEFAULT_CORS_ORIGIN = os.environ.get("SEARCH_SERVER_CORS_ORIGIN", "*")
 MAX_BODY_SIZE = 1 * 1024 * 1024
 BODY_READ_TIMEOUT = 10
 
+# 空闲连接超时：BaseHTTPRequestHandler 在读取请求行/请求头时同样没有超时，
+# 一个建立后不发送任何字节的 TCP 连接会让单线程 HTTPServer 永久卡在
+# rfile.readline() 上，后续所有请求（包括 /health）都无法被处理 (CWE-400)。
+# 这里给 socket 设置一个连接级超时，让这类空闲连接在超时后被服务端主动断开。
+CONNECTION_TIMEOUT = 30
+
 
 # === Rate Limiting ===
 
@@ -85,6 +91,23 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
             log = []
             self.server.request_log = log
         return log
+
+    def setup(self) -> None:
+        """建立连接后立即设置 socket 超时。
+
+        BaseHTTPRequestHandler.handle_one_request() 用 rfile.readline() 读请求行、
+        再读请求头，这些读取本身没有超时。一个建立后不发送任何字节（或只发一半
+        请求行）的 TCP 连接，会让单线程 HTTPServer 永久阻塞在读操作上，
+        后续所有请求都得不到响应。
+
+        标准库在 handle_one_request() 里捕获 TimeoutError 并关闭连接，所以这里
+        只需保证 socket 上确实设了超时即可。
+        """
+        super().setup()
+        try:
+            self.connection.settimeout(CONNECTION_TIMEOUT)
+        except OSError:
+            pass
 
     def log_message(self, format: str, *args: Any) -> None:
         """覆盖默认日志输出"""
