@@ -55,6 +55,11 @@ BODY_READ_TIMEOUT = 10
 MAX_REQUESTS_PER_MINUTE = 30  # 每 IP 每分钟最大请求数
 _request_counts: dict[str, list[float]] = defaultdict(list)
 
+# 响应 message id 的唯一性计数器。必须放在模块级：Handler 每请求一个实例，
+# 实例/类属性上的自增会在每个请求开始时重新计数，实际不生效。
+_id_lock = threading.Lock()
+_id_counter: int = 0
+
 
 def _check_rate_limit(client_ip: str) -> bool:
     now = _time.time()
@@ -71,6 +76,22 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
     log_lock = threading.Lock()
 
     _max_log_size: int = 1000  # 防止长期运行内存无限增长
+
+    def _next_response_id(self) -> str:
+        """生成唯一的响应 message id。
+
+        时间戳部分保留，便于人工从日志里定位请求发生的时间；计数器部分保证
+        同一秒（以及跨秒）生成的 id 都不重复。
+
+        计数器必须是模块级的：BaseHTTPRequestHandler 每处理一个请求都会新建
+        一个实例，写在类/实例属性上的自增计数会在每个请求开始时重新从 1 计数，
+        实际仍然会碰撞。
+        """
+        with _id_lock:
+            global _id_counter
+            _id_counter += 1
+            counter = _id_counter
+        return f"msg_{int(time.time())}_{counter}"
 
     @property
     def request_log(self) -> list[dict[str, Any]]:
@@ -246,7 +267,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
 
         if not search_tool:
             return {
-                "id": f"msg_{int(time.time())}",
+                "id": self._next_response_id(),
                 "type": "message",
                 "role": "assistant",
                 "content": [{"type": "text", "text": "No web search tool configured."}],
@@ -260,7 +281,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
         query = self._extract_query(messages)
         if not query:
             return {
-                "id": f"msg_{int(time.time())}",
+                "id": self._next_response_id(),
                 "type": "message",
                 "role": "assistant",
                 "content": [{"type": "text", "text": "No usable user message found to derive a search query."}],
@@ -408,7 +429,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
         # 搜索失败时返回明确错误提示，避免 AI 误判为"无结果"
         if search_failed:
             return {
-                "id": f"msg_{int(time.time())}",
+                "id": self._next_response_id(),
                 "type": "message",
                 "role": "assistant",
                 "content": [
@@ -455,7 +476,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
 
         # 构建完整响应
         return {
-            "id": f"msg_{int(time.time())}",
+            "id": self._next_response_id(),
             "type": "message",
             "role": "assistant",
             "content": [
