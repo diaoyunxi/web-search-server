@@ -55,6 +55,33 @@ BODY_READ_TIMEOUT = 10
 MAX_REQUESTS_PER_MINUTE = 30  # 每 IP 每分钟最大请求数
 _request_counts: dict[str, list[float]] = defaultdict(list)
 
+# 请求体里命中这些关键词的字段名，其值在写入日志前会被替换成 "***"。
+# 头部已经做了脱敏，但请求体此前是原样落库并由 GET /log 原样返回的，
+# 用户提交的 api_key / password / token 等凭据会完整暴露 (CWE-532)。
+SENSITIVE_BODY_FIELDS = frozenset(
+    {
+        "api_key",
+        "apikey",
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "token",
+        "secret",
+        "client_secret",
+        "password",
+        "passwd",
+        "pwd",
+        "authorization",
+        "auth",
+        "cookie",
+        "session",
+        "session_id",
+        "private_key",
+        "credential",
+        "credentials",
+    }
+)
+
 
 def _check_rate_limit(client_ip: str) -> bool:
     now = _time.time()
@@ -85,6 +112,43 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
             log = []
             self.server.request_log = log
         return log
+
+    @classmethod
+    def _is_sensitive_field(cls, key: Any) -> bool:
+        """判断一个字段名是否属于需要脱敏的敏感字段。
+
+        匹配时把字段名里的分隔符去掉再比较，这样 ``api-key``、``apiKey``、
+        ``api_key`` 都能命中。
+        """
+        if not isinstance(key, str):
+            return False
+        normalized = re.sub(r"[^a-z0-9]", "", key.lower())
+        if normalized in SENSITIVE_BODY_FIELDS:
+            return True
+        # 复合名（如 ``openai_api_key``、``my-password``）只要包含敏感关键词
+        # 就一并脱敏，避免逐个枚举不完备。
+        return any(part in normalized for part in SENSITIVE_BODY_FIELDS)
+
+    @classmethod
+    def _redact_sensitive_fields(cls, value: Any) -> Any:
+        """递归脱敏请求体里的敏感字段，返回新的结构（不修改原对象）。
+
+        日志只用于排查问题，排查不需要看到凭据明文；把命中敏感关键词的字段值
+        换成 ``***`` 即可。
+        """
+        if isinstance(value, dict):
+            redacted: dict[Any, Any] = {}
+            for key, item in value.items():
+                if cls._is_sensitive_field(key):
+                    redacted[key] = "***"
+                else:
+                    redacted[key] = cls._redact_sensitive_fields(item)
+            return redacted
+        if isinstance(value, list):
+            return [cls._redact_sensitive_fields(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(cls._redact_sensitive_fields(item) for item in value)
+        return value
 
     def log_message(self, format: str, *args: Any) -> None:
         """覆盖默认日志输出"""
@@ -199,6 +263,9 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
         # 记录请求（对敏感头脱敏）
         _SENSITIVE_HEADERS = {"authorization", "x-api-key", "cookie", "x-auth-token"}
         sanitized_headers = {k: ("***" if k.lower() in _SENSITIVE_HEADERS else v) for k, v in self.headers.items()}
+        # 请求体同样要脱敏：头部的凭据被遮住了，但 body 里的 api_key/password
+        # 等字段此前是原样落库并由 GET /log 原样返回的 (CWE-532)。
+        logged_body = self._redact_sensitive_fields(request_data)
         with self.log_lock:
             self.request_log.append(
                 {
@@ -206,7 +273,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
                     "method": "POST",
                     "path": "/messages",
                     "headers": sanitized_headers,
-                    "body": request_data,
+                    "body": logged_body,
                 }
             )
             # 防止长期运行内存无限增长
