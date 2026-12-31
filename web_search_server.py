@@ -90,12 +90,19 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
         """覆盖默认日志输出"""
         print(f"[SearchServer] {args[0]}", file=sys.stderr, flush=True)
 
-    def _send_json_response(self, status_code: int, data: dict[str, Any]) -> None:
-        """发送 JSON 响应"""
+    def _send_json_response(self, status_code: int, data: dict[str, Any], *, expose_wildcard: bool = True) -> None:
+        """发送 JSON 响应
+
+        /log 与 /stats 会返回请求日志与服务状态。CORS 为通配 "*" 时这类响应
+        不应带 Access-Control-Allow-Origin，否则任意网页都能读取本地服务的
+        请求日志（含请求体）。expose_wildcard=False 只抑制通配头；显式配置
+        具体 origin 时仍按配置放行。
+        """
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json")
         cors_origin = getattr(self.server, "cors_origin", DEFAULT_CORS_ORIGIN)
-        self.send_header("Access-Control-Allow-Origin", cors_origin)
+        if expose_wildcard or cors_origin != "*":
+            self.send_header("Access-Control-Allow-Origin", cors_origin)
         self.end_headers()
         self.wfile.write(json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
 
@@ -134,16 +141,18 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
         elif self.path == "/log":
             # Require authentication for sensitive endpoints (CWE-306)
             if not self._check_auth():
-                self._send_json_response(401, {"error": "Unauthorized"})
+                self._send_json_response(401, {"error": "Unauthorized"}, expose_wildcard=False)
                 return
             with self.log_lock:
                 self._send_json_response(
-                    200, {"total_requests": len(self.request_log), "requests": self.request_log[-20:]}
+                    200,
+                    {"total_requests": len(self.request_log), "requests": self.request_log[-20:]},
+                    expose_wildcard=False,
                 )
         elif self.path == "/stats":
             # Require authentication for sensitive endpoints (CWE-306)
             if not self._check_auth():
-                self._send_json_response(401, {"error": "Unauthorized"})
+                self._send_json_response(401, {"error": "Unauthorized"}, expose_wildcard=False)
                 return
             with self.log_lock:
                 self._send_json_response(
@@ -153,6 +162,7 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
                         "api_key_set": bool(getattr(self.server, "api_key", "")),
                         "endpoint": "/messages",
                     },
+                    expose_wildcard=False,
                 )
         else:
             self._send_json_response(404, {"error": "Not found"})
