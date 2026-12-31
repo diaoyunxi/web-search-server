@@ -48,6 +48,9 @@ DEFAULT_CORS_ORIGIN = os.environ.get("SEARCH_SERVER_CORS_ORIGIN", "*")
 # 一个只声明大 Content-Length 却不发正文的请求就能把整个服务挂住 (CWE-400)
 MAX_BODY_SIZE = 1 * 1024 * 1024
 BODY_READ_TIMEOUT = 10
+# 上游搜索页面同样需要上限：urlopen 的 timeout 只约束连接与每次读的等待，
+# 并不限制总字节数，异常上游可返回超大 HTML 把解析进程内存耗尽
+MAX_SEARCH_HTML_SIZE = 4 * 1024 * 1024
 
 
 # === Rate Limiting ===
@@ -331,7 +334,15 @@ class SearchRequestHandler(BaseHTTPRequestHandler):
 
             # URL 由固定 https 前缀 + quote(query) 拼成，不可能是 file:/自定义 scheme
             with urllib.request.urlopen(req, timeout=5) as response:  # noqa: S310
-                html = response.read().decode("utf-8", errors="ignore")
+                html_bytes = response.read(MAX_SEARCH_HTML_SIZE + 1)
+            if len(html_bytes) > MAX_SEARCH_HTML_SIZE:
+                print(
+                    f"[SearchServer] Search result page exceeds {MAX_SEARCH_HTML_SIZE} bytes, giving up",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return None
+            html = html_bytes.decode("utf-8", errors="ignore")
 
             results = []
             # 解析搜索结果 — 以链接为锚点切块，避免链接/摘要索引错位。
