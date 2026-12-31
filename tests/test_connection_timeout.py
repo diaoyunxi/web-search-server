@@ -89,7 +89,7 @@ class TestConnectionTimeout(unittest.TestCase):
                 try:
                     body = self._health(timeout=2)
                     break
-                except (socket.timeout, OSError):
+                except (TimeoutError, OSError):
                     time.sleep(0.3)
             self.assertIn(b"200", body.split(b"\r\n")[0], "空闲连接冻结了整个服务")
         finally:
