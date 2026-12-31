@@ -53,7 +53,7 @@ class TestSearchResultParsing(unittest.TestCase):
         from web_search_server import MAX_SEARCH_HTML_SIZE
 
         huge = _NO_CONTAINER_HTML + b"x" * MAX_SEARCH_HTML_SIZE
-        with mock.patch("urllib.request.urlopen", return_value=_FakeResponse(huge)) as urlopen:
+        with mock.patch("urllib.request.urlopen", return_value=_FakeResponse(huge)):
             results = self.handler._perform_real_search("q", 5)
         self.assertIsNone(results, "超限页面应按搜索失败处理，而不是整页读入解析")
 
