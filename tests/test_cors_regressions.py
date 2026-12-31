@@ -25,7 +25,7 @@ class TestCorsOnSensitiveEndpoints(unittest.TestCase):
         self.thread.join(timeout=5)
 
     def _get(self, path):
-        url = "http://127.0.0.1:%d%s" % (self.server.server_address[1], path)
+        url = f"http://127.0.0.1:{self.server.server_address[1]}{path}"
         with urllib.request.urlopen(url, timeout=5) as response:
             return response.status, dict(response.headers)
 
