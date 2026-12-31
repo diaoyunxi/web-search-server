@@ -55,9 +55,7 @@ BODY_READ_TIMEOUT = 10
 # === Rate Limiting ===
 
 # 部署文档要求可按环境调整限流阈值，硬编码会让该建议失效；非法值回退到 30
-MAX_REQUESTS_PER_MINUTE = _env_int(
-    "SEARCH_SERVER_MAX_REQUESTS_PER_MINUTE", 30, minimum=1, maximum=1_000_000
-)
+MAX_REQUESTS_PER_MINUTE = _env_int("SEARCH_SERVER_MAX_REQUESTS_PER_MINUTE", 30, minimum=1, maximum=1_000_000)
 _request_counts: dict[str, list[float]] = defaultdict(list)
 
 
