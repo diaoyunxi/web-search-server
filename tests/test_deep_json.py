@@ -52,7 +52,7 @@ class TestDeepJson(unittest.TestCase):
             while True:
                 try:
                     data = s.recv(65536)
-                except socket.timeout:
+                except TimeoutError:
                     break
                 if not data:
                     break
